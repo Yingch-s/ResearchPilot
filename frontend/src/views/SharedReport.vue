@@ -1,21 +1,22 @@
 <template>
   <main class="shared-report">
     <header class="shared-report-head">
-      <div class="shared-brand"><span class="shared-mark">R</span><span>ResearchPilot</span></div>
+      <div class="shared-brand"><BookOpen :size="18" aria-hidden="true" /><span>ResearchPilot</span></div>
       <span class="shared-label">只读研究报告</span>
     </header>
-    <section v-if="loading" class="shared-state">正在加载报告…</section>
-    <section v-else-if="error" class="shared-state shared-error"><h1>链接不可用</h1><p>{{ error }}</p></section>
+    <section v-if="loading" class="shared-state" role="status">正在加载报告…</section>
+    <section v-else-if="error" class="shared-state shared-error" role="alert"><h1>链接不可用</h1><p>{{ error }}</p></section>
     <article v-else class="shared-paper">
       <div class="shared-meta">{{ statusLabel }} · {{ report.completed_steps ?? 0 }}/{{ report.total_steps ?? 0 }} 个步骤完成</div>
       <h1>{{ report.query || '研究报告' }}</h1>
       <div class="md" v-html="html"></div>
-      <p class="shared-foot">此页面为只读分享，不包含专题资料全文或批注。</p>
+
     </article>
   </main>
 </template>
 
 <script setup>
+import { BookOpen } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import DOMPurify from 'dompurify'

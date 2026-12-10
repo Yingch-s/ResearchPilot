@@ -4,9 +4,9 @@
     <div ref="panel" class="reader-drawer" role="dialog" aria-modal="true" aria-labelledby="reader-title" tabindex="-1" @keydown="keydown">
       <div class="r-head">
         <div style="min-width: 0">
-          <b id="reader-title" style="font-size: 15px">{{ paper.title }}</b>
+          <h2 id="reader-title">{{ paper.title }}</h2>
           <div class="kv"><span class="status" :class="pst(paper.parse_status)">{{ pzh(paper.parse_status) }}</span>
-            · {{ isText ? '文本' : '第 ' + page + ' 页' }}</div>
+            · {{ kind === 'pdf' ? '第 ' + page + ' 页' : kind === 'image' ? '图片' : '文本' }}</div>
         </div>
         <div class="row">
           <a :href="url + '?download=true'" download>下载原文件</a>
@@ -26,7 +26,7 @@
       <div v-if="highlightText" class="reader-evidence" role="note">
         <div class="reader-evidence-label">证据定位 · 原文摘录</div>
         <div class="reader-evidence-quote">{{ highlightText }}</div>
-        <div class="reader-evidence-hint">以下内容来自资料原文；上方 PDF 保留页码定位，解析文本会优先显示匹配段落。</div>
+        <div class="reader-evidence-hint">{{ kind === 'pdf' ? '已定位至引用页。' : '可在下方核对原文。' }}</div>
       </div>
       <iframe v-if="url && kind === 'pdf'" :src="url + '#page=' + page" class="pdf-frame" title="PDF 原文"
         style="height: calc(100vh - 130px)"></iframe>
@@ -64,7 +64,6 @@ onMounted(() => nextTick(() => panel.value?.focus()))
 const page = ref(1)
 const url = ref('')
 const kind = computed(() => previewKind(props.fileExt))
-const isText = computed(() => kind.value !== 'pdf')
 const textContent = ref('')
 const blocks = ref([])
 const hasMore = ref(false)
@@ -108,6 +107,7 @@ function isHighlightBlock(value) {
 </script>
 
 <style scoped>
+#reader-title { font-size: 16px; line-height: 1.4; margin: 0 0 4px; overflow-wrap: anywhere; }
 .reader-image { display:block; width:100%; max-height:calc(100dvh - 130px); object-fit:contain; }
 .reader-summary { flex:0 0 auto; margin:0 12px 8px; padding:10px 12px; border:1px solid var(--border-subtle); border-left:3px solid var(--brand); background:var(--brand-tint); }
 .reader-summary-head { display:flex; align-items:center; gap:8px; color:var(--brand); font-size:12px; }

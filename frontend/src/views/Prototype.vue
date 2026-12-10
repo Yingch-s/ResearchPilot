@@ -1,7 +1,7 @@
 <template>
   <div class="sr-app">
-    <PrototypeShell :view="view" @navigate="navigate">
-      <PrototypeHome v-if="view === 'home'" @open="navigate('quick')" />
+    <PrototypeShell @navigate="navigate">
+      <PrototypeHome v-if="view === 'home'" />
       <PrototypeWorkspace v-else :initial-mode="view === 'deep' ? 'deep' : 'quick'" />
     </PrototypeShell>
   </div>

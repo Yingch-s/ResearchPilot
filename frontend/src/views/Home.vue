@@ -1,20 +1,8 @@
 <template>
-  <div class="home-shell">
-    <div class="home-hero">
-      <div>
-        <div class="eyebrow">RESEARCH WORKSPACE</div>
-        <h1>你的研究专题</h1>
-        <p>从资料出发，提问、比较并沉淀可追溯的研究成果。</p>
-      </div>
-      <button class="new-topic" @click="showNew = true"><span>＋</span> 新建专题</button>
-    </div>
-
-    <div class="home-toolbar">
-      <div class="mode-switch"><button :class="{ active: !archived }" @click="setArchived(false)">专题</button><button :class="{ active: archived }" @click="setArchived(true)">已归档</button></div>
-      <div class="search-wrap"><span>⌕</span><input type="text" v-model="q" placeholder="搜索专题" /></div>
-      <span class="topic-count">{{ filtered.length }} 个专题</span>
-    </div>
-
+  <main class="home-shell library-page">
+    <header class="library-head"><h1>研究专题</h1>
+      <button v-if="filtered.length || archived || q || loadError" class="new-topic" @click="showNew = true"><Plus :size="16" />新建专题</button>
+    </header>
     <section v-if="activeRuns.length" class="active-runs" aria-labelledby="active-runs-title">
       <div class="section-line"><span id="active-runs-title">正在进行的研究</span><span>{{ activeRuns.length }} 个任务</span></div>
       <button v-for="r in activeRuns" :key="r.id" class="active-run" @click="$router.push({ path: `/notebooks/${r.topic_id}`, query: { run: r.id } })">
@@ -22,30 +10,32 @@
       </button>
     </section>
 
-    <div v-if="filtered.length" class="topic-grid">
-      <div v-for="t in filtered" :key="t.id" class="topic-card" @click="$router.push(`/notebooks/${t.id}`)">
-        <div class="topic-icon">{{ (t.name || '研').slice(0, 1) }}</div>
-        <div class="topic-main">
-          <div class="topic-title">{{ t.name }}</div>
-          <div class="topic-goal">{{ t.research_goal || '还没有添加研究说明' }}</div>
-          <div class="topic-meta"><span>{{ t.paper_count || 0 }} 篇资料</span><span>{{ readyCount(t.id) }} 篇已就绪</span></div>
-        </div>
-        <span class="topic-arrow">→</span>
-        <div class="topic-actions" @click.stop>
-          <button v-if="!archived" class="text" title="编辑专题" @click="editTopic(t)">编辑</button>
-          <button v-if="!archived" class="text" title="归档专题" @click="confirmAction('archive', t)">归档</button>
-          <button v-else class="text" title="恢复专题" @click="confirmAction('restore', t)">恢复</button>
-          <button v-if="!Number(t.paper_count)" class="text danger-action" title="删除空专题" @click="confirmAction('delete', t)">删除</button>
-        </div>
+    <div class="library-toolbar">
+      <div class="library-tabs" aria-label="专题范围">
+        <button :aria-pressed="!archived" @click="setArchived(false)">我的专题</button>
+        <button :aria-pressed="archived" @click="setArchived(true)">已归档</button>
       </div>
+      <label class="library-search"><Search :size="15" /><input type="search" v-model="q" placeholder="搜索专题" aria-label="搜索专题" /></label>
     </div>
+    <ul v-if="filtered.length" class="library-list">
+      <li v-for="t in filtered" :key="t.id" class="library-row">
+        <router-link :to="'/notebooks/' + t.id" class="notebook-link">
+          <span class="book-cover" aria-hidden="true"><BookOpen :size="20" /></span>
+          <span class="book-title"><strong>{{ t.name }}</strong><small v-if="t.research_goal">{{ t.research_goal }}</small></span>
+          <span class="book-count">{{ t.paper_count || 0 }} 篇资料</span>
+        </router-link>
+        <div class="library-actions">
+          <button v-if="!archived" class="text" :aria-label="'编辑 ' + t.name" title="编辑专题" @click="editTopic(t)"><Pencil :size="15" /></button>
+          <button v-if="!archived" class="text" :aria-label="'归档 ' + t.name" title="归档专题" @click="confirmAction('archive', t)"><Archive :size="15" /></button>
+          <button v-else class="text" :aria-label="'恢复 ' + t.name" title="恢复专题" @click="confirmAction('restore', t)"><ArchiveRestore :size="15" /></button>
+          <button v-if="!Number(t.paper_count)" class="text" :aria-label="'删除 ' + t.name" title="删除空专题" @click="confirmAction('delete', t)"><Trash2 :size="15" /></button>
+        </div>
+      </li>
+    </ul>
     <div v-else-if="loading" class="empty-state" role="status">正在加载专题…</div>
     <div v-else-if="loadError" class="empty-state" role="alert"><strong>{{ loadError }}</strong><span v-if="loadErrorHint" class="hint">{{ loadErrorHint }}</span><button @click="loadTopics">重试</button></div>
     <div v-else-if="q || archived" class="empty-state"><strong>{{ q ? '没有匹配的专题' : '没有已归档专题' }}</strong><button v-if="q" class="ghost" @click="q = ''">清除搜索</button></div>
-    <div v-else class="empty-state">
-      <div class="empty-icon">＋</div><strong>还没有研究专题</strong><span>新建一个专题，上传论文后开始研究。</span><button @click="showNew = true">新建第一个专题</button>
-    </div>
-
+    <button v-else class="library-create" @click="showNew = true"><Plus :size="22" />新建第一个专题</button>
     <AppDialog v-if="showNew" title="新建研究专题" confirm-text="创建并进入" :busy="busy" :error="actionError" :disabled="!form.name.trim()" @close="closeDialogs" @confirm="create">
       <label for="topic-name">名称</label><input id="topic-name" class="rp-dialog-input" v-model="form.name" maxlength="160" @keydown.enter.prevent="create" />
       <label for="topic-goal">研究说明</label><input id="topic-goal" class="rp-dialog-input" v-model="form.goal" />
@@ -55,11 +45,12 @@
       <label for="edit-topic-goal">研究说明</label><input id="edit-topic-goal" class="rp-dialog-input" v-model="editForm.goal" />
     </AppDialog>
     <AppDialog v-if="action" :title="actionTitle" :message="actionMessage" :confirm-text="actionTitle" :danger="action.type === 'delete'" :busy="busy" :error="actionError" @close="closeDialogs" @confirm="performAction" />
-  </div>
+  </main>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { Archive, ArchiveRestore, BookOpen, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 import AppDialog from '../components/AppDialog.vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api.js'
@@ -110,11 +101,6 @@ const filtered = computed(() =>
     .filter(t => !isInternalTopic(t))
     .filter(t => !q.value || (t.name || '').toLowerCase().includes(q.value.toLowerCase())))
 
-function readyCount(topicId) {
-  return (papersCache[topicId] || []).filter(p => p.parse_status === 'READY').length
-}
-const papersCache = reactive({})
-
 async function create() {
   if (busy.value || !form.value.name.trim()) return
   busy.value = true; actionError.value = ''
@@ -156,7 +142,6 @@ async function loadTopics() {
     const loaded = await api.topics(archived.value)
     if (version !== loadVersion) return
     topics.value = loaded
-    for (const t of loaded) { try { papersCache[t.id] = await api.papers(t.id) } catch { papersCache[t.id] = [] } }
   } catch (error) {
     if (version === loadVersion) {
       if (error?.status === 401) {

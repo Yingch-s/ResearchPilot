@@ -1,14 +1,12 @@
 <template>
-  <header class="sr-topbar">
-    <button class="sr-brand" @click="$emit('navigate', 'home')"><span class="sr-brand-mark">R</span><span>ResearchPilot</span></button>
-    <span class="sr-top-sep">/</span><span class="sr-top-context">北欧研究工作台</span>
-    <span class="sr-fill"></span>
-    <span class="sr-proto-label">研究工作台</span>
-    <button class="sr-icon-button" title="设置">⚙</button>
+  <header class="topbar">
+    <button class="sr-brand" @click="$emit('navigate', 'home')"><BookOpen :size="17" />ResearchPilot</button>
+    <span class="preview-label">设计预览</span><span class="spacer"></span>
+    <router-link to="/" class="settings">进入工作台 <ArrowUpRight :size="14" /></router-link>
   </header>
   <main class="sr-main"><slot /></main>
 </template>
-
 <script setup>
+import { ArrowUpRight, BookOpen } from '@lucide/vue'
 defineEmits(['navigate'])
 </script>

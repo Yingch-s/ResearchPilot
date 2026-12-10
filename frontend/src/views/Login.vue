@@ -1,12 +1,7 @@
 <template>
   <div class="login-wrap">
     <div class="login-card">
-      <div class="login-logo">
-        <svg width="22" height="22" viewBox="0 0 18 18"><rect x="1" y="1" width="7" height="16" rx="2" fill="#176d5d"/><rect x="10" y="1" width="7" height="10" rx="2" fill="#176d5d" opacity="0.45"/></svg>
-        <span>ResearchPilot</span>
-      </div>
-      <p class="login-sub">{{ mode === 'login' ? '登录以继续你的研究' : '创建新账号' }}</p>
-
+      <h1>{{ mode === 'login' ? '登录工作台' : '创建账号' }}</h1>
       <form @submit.prevent="submit">
         <label class="login-field">
           <span>用户名</span>
@@ -14,10 +9,10 @@
         </label>
         <label class="login-field">
           <span>密码</span>
-          <input v-model="password" type="password" autocomplete="current-password" required minlength="6" />
+          <input v-model="password" type="password"  :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" required minlength="6" />
         </label>
 
-        <p v-if="error" class="login-error">{{ error }}</p>
+        <p v-if="error" class="login-error" role="alert">{{ error }}</p>
 
         <button class="login-submit" type="submit" :disabled="busy">
           {{ busy ? '请稍候…' : mode === 'login' ? '登录' : '注册并登录' }}
@@ -26,9 +21,8 @@
 
       <p class="login-switch">
         {{ mode === 'login' ? '还没有账号？' : '已有账号？' }}
-        <a href="#" @click.prevent="switchMode">{{ mode === 'login' ? '注册' : '去登录' }}</a>
+        <button type="button" class="text" @click="switchMode" :disabled="busy">{{ mode === 'login' ? '注册' : '去登录' }}</button>
       </p>
-      <p class="login-back"><router-link to="/">← 先逛逛，不登录</router-link></p>
     </div>
   </div>
 </template>
@@ -84,18 +78,7 @@ async function submit() {
   border-radius: var(--radius-panel);
   padding: 32px 28px 24px;
 }
-.login-logo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  font-size: 15px;
-}
-.login-sub {
-  margin: 6px 0 22px;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
+.login-card h1 { margin: 0 0 24px; font-size: 23px; font-weight: 600; }
 .login-field {
   display: block;
   margin-bottom: 14px;

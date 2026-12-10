@@ -4,7 +4,7 @@
     <!-- ===== 左：资料 Sources ===== -->
     <div ref="sourcePanel" class="pane sources" :style="{ width: `${columnWidths.source}px`, flexBasis: `${columnWidths.source}px` }" :class="{ collapsed: srcCollapsed && !sourceMobile, 'mobile-visible': sourceMobile }" :role="sourceMobile ? 'dialog' : undefined" :aria-modal="sourceMobile || undefined" aria-label="资料" tabindex="-1" @keydown="mobilePanelKeydown($event, sourcePanel)" @click="srcCollapsed && (srcCollapsed = false)" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="dropUpload">
       <div class="pane-head">
-        <div><span class="section-kicker">SOURCES</span><span class="title">资料</span></div>
+        <span class="pane-label"><Library :size="16" /><span class="title">资料库</span></span>
         <span class="meta">{{ selectedCount }}/{{ readyPapers.length }} 已选</span>
         <span class="spacer"></span>
         <button class="text mobile-close" aria-label="关闭资料面板" @click.stop="closeMobilePanels">×</button>
@@ -15,16 +15,19 @@
           <span>＋</span>{{ uploading ? '上传中…' : '添加资料' }}
         </button>
         <input ref="file" type="file" accept="application/pdf,.txt,.md,.markdown,.docx,.pptx,.html,.png,.jpg,.jpeg" multiple style="display: none" @change="upload" />
-        <div v-if="webSnapshots.length" class="web-source-list"><button v-for="snapshot in webSnapshots.slice(0, 3)" :key="snapshot.id" class="web-source-item" @click="openWebSnapshot(snapshot)"><span>WEB</span><strong>{{ snapshot.title || snapshot.url }}</strong><small>{{ fmt(snapshot.fetched_at) }} · {{ snapshot.content_length || 0 }} 字节</small></button></div>
-        <div class="source-tools">
+        <div v-if="webSnapshots.length" class="web-source-list"><button v-for="snapshot in webSnapshots.slice(0, 3)" :key="snapshot.id" class="web-source-item" @click="openWebSnapshot(snapshot)"><span>WEB</span><strong>{{ snapshot.title || snapshot.url }}</strong><small>{{ fmt(snapshot.fetched_at) }}</small></button></div>
+        <div v-if="papers.length" class="source-tools">
           <input v-model="sourceSearch" type="search" placeholder="筛选资料" aria-label="筛选资料" />
           <button class="text" @click="toggleAllSources">{{ selectedCount === readyPapers.length && readyPapers.length ? '取消全选' : '全选就绪' }}</button>
         </div>
-        <div class="source-options">
+        <details v-if="papers.length" class="source-filter">
+          <summary><ListFilter :size="13" /> 排序与筛选</summary>
+          <div class="source-options">
           <select v-model="sourceSort" aria-label="资料排序"><option value="created">最近添加</option><option value="title">名称</option><option value="ready">就绪优先</option></select>
           <select v-model="sourceTag" aria-label="筛选资料标签"><option value="">所有标签</option><option v-for="tag in sourceTags" :key="tag" :value="tag">{{ tag }}</option></select>
           <label><input type="checkbox" v-model="sourceGrouped" /> 分组</label>
-        </div>
+          </div>
+        </details>
 
         <!-- 上传/解析进度：真实流水线阶段 -->
         <div v-for="q in queue" :key="q.id" class="src-item" style="cursor: default">
@@ -41,14 +44,14 @@
         <template v-for="(p, index) in filteredPapers" :key="p.id">
         <div v-if="sourceGrouped && (!index || (paperMetadata(filteredPapers[index - 1]).category || '') !== (paperMetadata(p).category || ''))" class="source-group">{{ paperMetadata(p).category || '未分组' }}</div>
         <div class="src-item source-document" :class="{ disabled: p.parse_status !== 'READY' }">
-          <input type="checkbox" :checked="selected.has(p.id)" v-if="p.parse_status === 'READY'"
+          <input type="checkbox" :aria-label="'选择 ' + p.title" :checked="selected.has(p.id)" v-if="p.parse_status === 'READY'"
             @click.stop @change="toggle(p.id)" />
-          <div style="flex: 1; min-width: 0; cursor: pointer" @click="openReader(p)"
+          <div class="paper-open" role="button" tabindex="0" @keydown.enter.prevent="openReader(p)" @keydown.space.prevent="openReader(p)" @click="openReader(p)"
             :title="p.parse_status === 'READY' ? '打开阅读器' : ''">
             <div class="t" :title="p.title">{{ p.title }}</div>
             <div class="s source-meta"><span v-if="paperMetadata(p).category" class="source-category">{{ paperMetadata(p).category }}</span><span v-if="Array.isArray(paperMetadata(p).tags) && paperMetadata(p).tags.length">{{ paperMetadata(p).tags.join(' · ') }}</span></div>
             <template v-if="p.parse_status === 'READY'">
-              <div class="s"><span class="status ok">已就绪</span> · 点击阅读查看摘要与原文</div>
+              <div class="s"><span class="status ok">已就绪</span></div>
             </template>
             <template v-else-if="['FAILED', 'PARTIAL'].includes(p.parse_status)">
               <div class="s error-text">{{ p.parse_status === 'PARTIAL' ? '部分解析，暂不可用于研究' : '解析失败' }}</div>
@@ -68,7 +71,7 @@
         </div>
         </template>
         <div v-if="papers.length && !filteredPapers.length" class="empty">没有匹配的资料</div>
-        <div v-if="!papers.length && !queue.length" class="empty">先添加几篇论文，ResearchPilot 才能依据原文回答。</div>
+        <div v-if="!papers.length && !queue.length" class="empty">可添加 PDF、文档或图片。</div>
       </div>
     </div>
 
@@ -82,23 +85,25 @@
           <button class="text" @click="openMobilePanel('source')">资料</button>
           <button class="text" @click="openMobilePanel('studio')">历史</button>
         </div>
+        <div class="research-title"><BookOpen :size="16" /><span>{{ topic.name || '研究对话' }}</span></div>
         <span class="spacer"></span>
         <button class="text icon-tool layout-reset" title="重置栏宽" aria-label="重置栏宽" @click="resetColumns"><RotateCcw :size="13" /></button>
-        <div class="research-title"><span class="section-kicker">NOTEBOOK</span><span>{{ topic.name }}</span></div>
       </div>
 
       <!-- 快速提问 -->
       <div class="pane-body chat-body"  ref="chatBody" @scroll="trackChatScroll">
-        <div v-if="!msgs.length" class="research-entry-card">
-          <h1>今天想研究什么？</h1>
-          <textarea v-model="activeQuestion" :placeholder="mode === 'deep' ? '例如：比较这些论文的核心方法和实验设置' : '例如：这篇论文的核心贡献是什么？'" aria-label="研究问题" @keydown="submitActiveQuestion"></textarea>
-          <div class="entry-scope">{{ mode === 'deep' ? '同一条对话中启动深度研究，过程和报告会持续显示。' : '基于当前选中的资料回答，附带原文引用。' }}</div>
-          <div class="composer-switches">
-            <label class="network-toggle"><input v-model="allowWeb" type="checkbox" /> 联网搜索</label>
-            <label class="network-toggle"><input v-model="deepMode" type="checkbox" /> 深度研究 <small>生成报告</small></label>
+        <section v-if="!msgs.length && deepStage === 'config'" class="research-entry-card">
+          <h1>想研究什么？</h1>
+          <div class="entry-scope">{{ selectedCount ? '已选 ' + selectedCount + ' 篇资料' : readyPapers.length ? '使用全部 ' + readyPapers.length + ' 篇资料' : allowWeb ? '从网页查找来源' : '使用通用知识回答' }}</div>
+          <div class="question-box">
+            <textarea v-model="activeQuestion" :placeholder="mode === 'deep' ? '描述你想调研的问题…' : '输入你的问题…'" aria-label="研究问题" @keydown="submitActiveQuestion"></textarea>
+            <div class="question-actions">
+              <label class="mode-option"><input v-model="allowWeb" type="checkbox" />联网搜索</label>
+              <label class="mode-option"><input v-model="deepMode" type="checkbox" />深度研究</label>
+              <button class="entry-submit" :disabled="!activeQuestion.trim() || asking || planning || creating" @click="submitActiveQuestion">{{ mode === 'deep' ? '生成计划' : '提问' }}<ArrowUp :size="15" /></button>
+            </div>
           </div>
-          <button class="entry-submit" :disabled="!activeQuestion.trim() || asking || planning || creating" @click="submitActiveQuestion">{{ mode === 'deep' ? '开始深度研究' : '讨论快速提问' }} <span>→</span></button>
-        </div>
+        </section>
         <div v-for="(m, i) in msgs" :key="i" class="msg">
           <div class="q" v-if="m.role === 'user'">
             <span>{{ m.text }}</span>
@@ -122,35 +127,18 @@
         </div>
       <!-- 深度研究 -->
       <div class="research-in-chat" v-if="deepStage !== 'config' && (!run || String(run.session_id) === activeConversationId)">
-        <!-- 配置 -->
-        <div class="research-entry-card deep-entry-card" v-if="deepStage === 'config'">
-          <h1>今天想研究什么？</h1>
-          <textarea v-model="deepQ" placeholder="例如：比较这些论文的核心方法和实验设置" @keydown.enter.exact.prevent="genPlan()"></textarea>
-          <div class="entry-scope">基于当前选中的资料开展研究，完成后生成 Markdown 研究报告。</div>
-          <label class="network-toggle"><input v-model="allowWeb" type="checkbox" /> 资料不足时允许联网补充</label>
-          <button class="advanced-toggle" type="button" @click="advancedOpen = !advancedOpen">{{ advancedOpen ? '收起高级约束' : '高级约束' }} <span>{{ advancedOpen ? '−' : '+' }}</span></button>
-          <div v-if="advancedOpen" class="advanced-constraints">
-            <label>输出长度<select v-model="constraints.output_length"><option value="balanced">平衡</option><option value="concise">简洁</option><option value="detailed">详细</option></select></label>
-            <label>时间范围<input v-model="constraints.time_range" placeholder="例如：2020–2025，可留空" /></label>
-            <label>来源限制<input v-model="constraints.source_limit" placeholder="例如：只看原始研究论文" /></label>
-          </div>
-          <button class="entry-submit" :disabled="!deepQ.trim() || !selectedCount || planning" @click="genPlan()">
-            {{ planning ? '正在准备深度研究…' : '开始深度研究' }} <span>→</span>
-          </button>
-        </div>
-
         <!-- 澄清问题 -->
         <div class="deep-cfg" v-if="deepStage === 'clarify'">
-          <div class="cfg-label">先弄清楚几件事，研究才能对准方向</div>
+          <div class="cfg-label">补充研究要求</div>
           <div v-for="(q, i) in clarifQs" :key="i" style="margin-bottom: 12px">
             <div style="font-size: 13px; margin-bottom: 4px">{{ i + 1 }}. {{ q }}</div>
             <textarea v-model="clarifAnswers[i]" rows="2" placeholder="你的回答（可留空）"></textarea>
           </div>
           <div class="row" style="margin-top: 14px">
             <button :disabled="planning" @click="submitClarifications">
-              {{ planning ? '重新生成计划…' : '使用这些回答生成计划' }}
+              {{ planning ? '重新生成计划…' : '生成计划' }}
             </button>
-            <button class="ghost" :disabled="planning" @click="skipClarification">跳过，使用默认设置</button>
+            <button class="ghost" :disabled="planning" @click="skipClarification">跳过</button>
             <button class="ghost" @click="deepStage = 'config'">返回修改问题</button>
           </div>
         </div>
@@ -169,11 +157,11 @@
         </div>
 
         <!-- 运行 -->
-        <details v-if="deepStage === 'run' && run" class="research-activity" open>
-          <summary><span>{{ researchPhase(run) }}</span><small>{{ ['COMPLETED','PARTIAL_COMPLETED'].includes(run.status) ? '已完成' : '查看进度' }}</small></summary>
+        <details v-if="deepStage === 'run' && run" class="research-activity" :open="!runFinished">
+          <summary><span>{{ researchPhase(run) }}</span><small>{{ run.status === 'PARTIAL_COMPLETED' ? '部分完成' : run.status === 'COMPLETED' ? '已完成' : '查看进度' }}</small></summary>
           <div class="research-progress-card">
-            <div class="research-progress-icon" :class="`progress-${stCls(run.status) || 'neutral'}`"><LoaderCircle v-if="!['COMPLETED','PARTIAL_COMPLETED','FAILED','CANCELLED'].includes(run.status)" :size="16" class="pending-icon" /><Check v-else :size="16" /></div>
-            <div class="research-progress-copy"><strong>{{ researchPhase(run) }}</strong><span v-if="!['COMPLETED','PARTIAL_COMPLETED','FAILED','CANCELLED'].includes(run.status)">{{ currentResearchDetail(run) }} 可以离开页面，进度会持续保存。</span><span v-else-if="run.status === 'FAILED'">研究遇到问题，可以稍后重试。</span><span v-else>Markdown 报告已自动保存到左侧「研究报告」。</span></div>
+            <div class="research-progress-icon" :class="`progress-${stCls(run.status) || 'neutral'}`"><LoaderCircle v-if="!runFinished" :size="16" class="pending-icon" /><Check v-else :size="16" /></div>
+            <div class="research-progress-copy"><strong>{{ researchPhase(run) }}</strong><span v-if="!runFinished">{{ currentResearchDetail(run) }} 可以离开页面，进度会持续保存。</span><span v-else-if="run.status === 'FAILED'">研究遇到问题，可以稍后重试。</span><span v-else-if="run.status === 'CANCELLED'">研究已停止。</span><span v-else>Markdown 报告已自动保存到左侧「研究报告」。</span></div>
           </div>
           <div v-if="run.status === 'RESEARCHING'" class="research-progress-actions"><button class="text" @click="pause">暂停</button><button class="text danger-action" @click="stop">停止</button></div>
           <div v-if="run.status === 'PAUSED'" class="research-progress-actions"><button class="text" @click="resume">继续研究</button></div>
@@ -181,7 +169,7 @@
       </div>
         <div v-if="asking && askingConversationId === activeConversationId" class="answer-pending" role="status"><LoaderCircle :size="14" class="pending-icon" /> {{ allowWeb ? '正在搜索网页并整理回答…' : '正在阅读资料并整理回答…' }}</div>
       </div>
-      <div v-if="deepStage === 'clarify' || deepStage === 'plan' || (deepStage === 'run' && run)" class="composer research-composer-locked">
+      <div v-if="deepStage === 'clarify' || deepStage === 'plan' || (deepStage === 'run' && run && !runFinished)" class="composer research-composer-locked">
         <span>{{ deepStage === 'clarify' ? '请完成或跳过澄清问题后继续。' : deepStage === 'plan' ? '研究计划已准备好，请先确认后开始。' : '研究正在进行，暂不接受普通问题。' }}</span>
         <button v-if="deepStage === 'run' && run" class="text" @click="newConversation">新建对话</button>
       </div>
@@ -202,8 +190,8 @@
         <div class="scope" v-else>
           <span class="dot-warn"></span> 通用知识 · 无原文引用
         </div>
-        <label class="network-toggle compact"><input v-model="allowWeb" type="checkbox" /> 联网搜索</label>
-        <label class="network-toggle compact"><input v-model="deepMode" type="checkbox" /> 深度研究</label>
+        <label class="mode-option"><input v-model="allowWeb" type="checkbox" /> 联网搜索</label>
+        <label class="mode-option"><input v-model="deepMode" type="checkbox" /> 深度研究</label>
         <button v-if="asking" class="composer-send" title="取消等待（服务端可能仍在处理）" aria-label="取消等待" @click="cancelAnswer"><Square :size="14" /></button>
         <button v-else class="composer-send" title="发送问题" aria-label="发送问题" :disabled="!activeQuestion.trim() || planning || creating" @click="submitActiveQuestion"><ArrowUp :size="17" /></button>
         </div>
@@ -218,20 +206,19 @@
     <div v-else class="workspace-splitter-space"></div>
     <div ref="studioPanel" class="pane studio" :style="{ width: `${columnWidths.studio}px`, flexBasis: `${columnWidths.studio}px` }" :class="{ collapsed: studioCollapsed && !studioMobile, 'mobile-visible': studioMobile }" :role="studioMobile ? 'dialog' : undefined" :aria-modal="studioMobile || undefined" aria-label="对话历史" tabindex="-1" @keydown="mobilePanelKeydown($event, studioPanel)" @click="studioCollapsed && (studioCollapsed = false)">
       <div class="pane-head">
-        <div class="studio-tabs">
-          <button :class="{ active: studioTab === 'history' }" @click.stop="studioTab = 'history'">对话</button>
-        </div>
+        <span class="pane-label"><History :size="16" /><span class="title">对话历史</span></span>
         <span class="spacer"></span>
         <button class="text mobile-close" aria-label="关闭历史面板" @click.stop="closeMobilePanels">×</button>
         <button class="text panel-collapse" :aria-label="studioCollapsed ? '展开对话历史' : '折叠对话历史'" :title="studioCollapsed ? '展开对话历史' : '折叠对话历史'" @click.stop="studioCollapsed = !studioCollapsed">{{ studioCollapsed ? '»' : '«' }}</button>
       </div>
       <div class="pane-body history-body">
         <button class="new-chat" @click="newConversation"><span>＋</span> 新建对话</button>
-        <input v-model="historySearch" class="history-search" type="search" placeholder="搜索对话" aria-label="搜索对话" />
+        <input v-if="conversations.length > 1 || historySearch" v-model="historySearch" class="history-search" type="search" placeholder="搜索对话" aria-label="搜索对话" />
         <div v-if="conversations.length" class="history-list">
+          <div v-if="!filteredConversations.length" class="empty">没有匹配的对话</div>
           <div v-for="c in filteredConversations" :key="c.id" class="history-item" :class="{ active: c.id === activeConversationId }" @click="switchConversation(c.id)">
-            <div class="history-icon">◌</div>
-            <div class="history-copy"><div class="history-title">{{ c.title }}</div><div class="history-meta">{{ c.messages.filter(m => m.role === 'user').length }} 个问题 · {{ fmt(c.updatedAt) }}</div></div>
+            <MessageCircle :size="14" class="history-icon" aria-hidden="true" />
+            <button class="history-copy" type="button" @click.stop="switchConversation(c.id)"><div class="history-title">{{ c.title }}</div><div class="history-meta">{{ c.messages.filter(m => m.role === 'user').length }} 个问题 · {{ fmt(c.updatedAt) }}</div></button>
             <button class="history-rename" title="重命名对话" @click.stop="renameConversation(c)">✎</button>
             <button class="history-delete" title="删除对话" @click.stop="deleteConversation(c.id)">×</button>
           </div>
@@ -408,7 +395,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ArrowUp, ArrowDown, Square, Copy, Check, RotateCcw, LoaderCircle, Download, Pencil, Trash2, X } from '@lucide/vue'
+import { BookOpen, Library, History, MessageCircle, ListFilter, ArrowUp, ArrowDown, Square, Copy, Check, RotateCcw, LoaderCircle, Download, Pencil, Trash2, X } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api.js'
 import EvidenceDrawer from '../components/EvidenceDrawer.vue'
@@ -560,6 +547,7 @@ const planDrag = ref(null)
 const planning = ref(false)
 const creating = ref(false)
 const run = ref(null)
+const runFinished = computed(() => ['COMPLETED', 'PARTIAL_COMPLETED', 'FAILED', 'CANCELLED'].includes(run.value?.status))
 const runPlanVersions = ref([])
 const selectedPlanVersion = ref('')
 const planVersionDiff = computed(() => {
@@ -1996,7 +1984,7 @@ async function restoreRouteState() {
     if (disposed || revision !== routeRevision) return
     requirements.value = loadedRequirements
     prevStatus = loaded.status
-    mode.value = 'deep'
+    mode.value = runFinished.value ? 'quick' : 'deep'
     deepStage.value = 'run'
     const result = String(route.query.result || '')
     if (['matrix', 'report'].includes(result)) {

@@ -1,7 +1,7 @@
 <template>
   <aside class="sr-panel sr-sources" :class="{ collapsed }">
-    <div class="sr-panel-head"><div><div class="sr-overline">SOURCES</div><h2>资料 <small>{{ selectedCount }}/3</small></h2></div><button class="sr-plain-button" @click="collapsed = !collapsed">{{ collapsed ? '→' : '←' }}</button></div>
-    <template v-if="!collapsed"><div class="sr-scope"><span class="sr-scope-dot"></span>本次研究使用 {{ selectedCount }} 篇已选资料</div><button class="sr-add-button">＋ 添加 PDF</button><div class="sr-source-list"><label v-for="paper in papers" :key="paper.name" class="sr-source-item"><input type="checkbox" v-model="paper.selected" /><span class="sr-paper-mark">{{ paper.mark }}</span><span class="sr-source-copy"><strong>{{ paper.name }}</strong><small>{{ paper.status }} · {{ paper.pages }} 页</small></span><span class="sr-open">↗</span></label></div><div class="sr-source-foot">范围只影响下一次提问或研究。</div></template>
+    <div class="sr-panel-head"><div><h2>资料 <small>{{ selectedCount }}/3</small></h2></div><button class="sr-plain-button" @click="collapsed = !collapsed">{{ collapsed ? '→' : '←' }}</button></div>
+    <template v-if="!collapsed"><div class="sr-scope"><span class="sr-scope-dot"></span>本次研究使用 {{ selectedCount }} 篇已选资料</div><div class="sr-source-list"><label v-for="paper in papers" :key="paper.name" class="sr-source-item"><input type="checkbox" :disabled="paper.status !== '已就绪'" v-model="paper.selected" /><span class="sr-paper-mark">{{ paper.mark }}</span><span class="sr-source-copy"><strong>{{ paper.name }}</strong><small>{{ paper.status }} · {{ paper.pages }} 页</small></span></label></div></template>
   </aside>
 </template>
 <script setup>

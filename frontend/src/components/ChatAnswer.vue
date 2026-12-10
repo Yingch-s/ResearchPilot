@@ -2,11 +2,11 @@
   <div class="chat-answer">
     <div class="md" v-html="html" @click="followCitation" />
     <details v-if="citations.length" class="answer-sources" :open="citations.some(item => item.citation.sourceType === 'WEB')">
-      <summary>{{ citations.length }} 个引用来源 <span>查看来源</span><small v-if="hiddenCitationCount"> · {{ hiddenCitationCount }} 个候选来源未被回答引用</small></summary>
+      <summary>{{ citations.length }} 个来源</summary>
       <article v-for="item in citations" :key="item.number" class="answer-source">
         <button class="answer-source-open" @click="$emit('citation', item.citation)">
           <span class="source-number">{{ item.number }}</span>
-          <span class="source-copy"><strong>{{ item.citation.title || item.citation.paperTitle || item.citation.sectionPath || '原文片段' }}</strong><small>{{ item.citation.sourceType === 'WEB' ? '网页来源' : `第 ${item.citation.page ?? '?'} 页` }} · {{ (item.citation.text || '').slice(0, 120) }}</small></span>
+          <span class="source-copy"><strong>{{ item.citation.title || item.citation.paperTitle || item.citation.sectionPath || '原文片段' }}</strong><small>{{ locationLabel(item.citation) }} · {{ (item.citation.text || '').slice(0, 120) }}</small></span>
         </button>
         <a v-if="item.citation.sourceType === 'WEB' && item.citation.url" :href="item.citation.url" target="_blank" rel="noopener noreferrer" class="web-source-link">{{ item.citation.url }} ↗</a>
         <button v-if="item.citation.sourceType === 'WEB' && item.citation.url" class="source-save" type="button"
@@ -46,7 +46,10 @@ const citations = computed(() => {
   if (!referencedNumbers.value.size) return allCitations.value
   return allCitations.value.filter(item => referencedNumbers.value.has(item.number))
 })
-const hiddenCitationCount = computed(() => Math.max(0, allCitations.value.length - citations.value.length))
+function locationLabel(citation) {
+  if (citation.sourceType === 'WEB') return '网页来源'
+  return citation.page == null ? '资料原文' : `第 ${citation.page} 页`
+}
 const html = computed(() => {
   const doc = new DOMParser().parseFromString(md(props.text), 'text/html')
   // Preserve model-written bibliography content, but keep it out of the reading flow.
@@ -85,7 +88,7 @@ const html = computed(() => {
       button.dataset.citation = match[1]
       button.textContent = match[1]
       button.setAttribute('aria-label', `查看引用 ${match[1]}`)
-      button.title = `${citation.sectionPath || '原文片段'} · 第 ${citation.page ?? '?'} 页\n${(citation.text || '').slice(0, 160)}`
+      button.title = `${citation.sectionPath || '原文片段'} · ${locationLabel(citation)}\n${(citation.text || '').slice(0, 160)}`
       fragment.append(button)
       end = match.index + match[0].length
     }

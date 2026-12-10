@@ -4,7 +4,6 @@
       <section ref="panel" class="rp-dialog" role="dialog" aria-modal="true" :aria-labelledby="titleId" :aria-describedby="message ? messageId : undefined" :aria-busy="busy" tabindex="-1" @keydown="keydown">
         <header class="rp-dialog-head">
           <div>
-            <div class="rp-dialog-kicker">RESEARCHPILOT</div>
             <h2 :id="titleId">{{ title }}</h2>
           </div>
           <button class="rp-dialog-close" type="button" aria-label="关闭对话框" :disabled="busy" @click="close">×</button>
