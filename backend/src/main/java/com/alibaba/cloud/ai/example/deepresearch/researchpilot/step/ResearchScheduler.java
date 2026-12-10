@@ -31,6 +31,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import com.alibaba.cloud.ai.example.deepresearch.researchpilot.run.StepCallBudget;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -85,6 +87,9 @@ public class ResearchScheduler {
 	 */
 	private final int workerCallBudget;
 
+	@Value("${researchpilot.research-budget.run-call-limit:192}")
+	private int runCallLimit = 192;
+
 	// 同一 Run 的执行互斥（进程内；跨进程互斥由 DB 状态机承担）
 	private final ConcurrentHashMap<UUID, Boolean> inProcess = new ConcurrentHashMap<>();
 
@@ -114,7 +119,7 @@ public class ResearchScheduler {
 		this.finalizationReserve = Duration.ofSeconds(reserveSeconds);
 		this.parallelEnabled = parallelEnabled;
 		this.parallelism = Math.max(1, Math.min(4, parallelism));
-		this.workerCallBudget = Math.max(1, this.parallelism * 2);
+		this.workerCallBudget = this.parallelism * StepCallBudget.DEFAULT_LIMIT;
 	}
 
 	/** Compatibility constructor for deterministic unit/integration tests. */
@@ -147,8 +152,14 @@ public class ResearchScheduler {
 			logger.info("Run 租约已被其他 Worker 持有，跳过执行: {}", runId);
 			return false;
 		}
-		var heartbeat = heartbeatExecutor.scheduleAtFixedRate(
-				() -> runService.heartbeat(runId, leaseOwner, leaseDuration), 10, 10, TimeUnit.SECONDS);
+		var heartbeat = heartbeatExecutor.scheduleAtFixedRate(() -> {
+			try {
+				runService.heartbeat(runId, leaseOwner, leaseDuration);
+			}
+			catch (org.springframework.dao.DataAccessException e) {
+				logger.warn("Lease renewal unavailable for run {}", runId, e);
+			}
+		}, 10, 10, TimeUnit.SECONDS);
 		try {
 			UUID attemptId = runService.startResearchSegment(runId, globalBudget, finalizationReserve, leaseOwner);
 			Map<String, Object> run = runService.loadRun(runId);
@@ -161,8 +172,12 @@ public class ResearchScheduler {
 		}
 		finally {
 			heartbeat.cancel(false);
-			runService.releaseLease(runId, leaseOwner);
-			inProcess.remove(runId);
+			try {
+				runService.releaseLease(runId, leaseOwner);
+			}
+			finally {
+				inProcess.remove(runId);
+			}
 		}
 	}
 
@@ -216,17 +231,19 @@ public class ResearchScheduler {
 				continue;
 			}
 
-			var stepQuery = runService.claimStepWithRequirements(runId, stepIndex, attemptId, leaseOwner, query);
+			UUID stepAttempt = attemptCount == 0 ? attemptId : UUID.randomUUID();
+			var stepQuery = runService.claimStepWithRequirements(runId, stepIndex, stepAttempt, leaseOwner, query);
 			if (stepQuery.isEmpty()) {
 				logger.warn("步骤认领失败（并发或状态不允许）: run={} step={}", runId, stepIndex);
 				return;
 			}
-			events.log(runId, stepId, attemptId, RpEventType.STEP_STARTED, "ResearchScheduler", null, Map.of());
+			events.log(runId, stepId, stepAttempt, RpEventType.STEP_STARTED, "ResearchScheduler", null, Map.of());
 
 			Duration stepBudget = researchDeadline == null ? globalBudget
 					: Duration.between(Instant.now(), researchDeadline);
-			ExecutionContext ctx = new ExecutionContext(runId, topicId, stepId, attemptId, globalDeadline,
-					Instant.now().plus(stepBudget), paperScope, allowWeb);
+			ExecutionContext ctx = new ExecutionContext(runId, topicId, stepId, stepAttempt, globalDeadline,
+					Instant.now().plus(stepBudget), paperScope, allowWeb, leaseOwner,
+					stepCalls(runId, leaseOwner, stepIndex, stepAttempt));
 			StepResult result;
 			try {
 				String selectedNotes = runService.selectedNoteContext(runId);
@@ -235,15 +252,15 @@ public class ResearchScheduler {
 			catch (StepExecutor.StepAbortedException e) {
 				// 执行段中止（暂停/恢复请求）：保留现场，不计步骤失败
 				logger.info("执行段中止（保留现场待恢复）: run={}: {}", runId, e.getMessage());
-				events.log(runId, stepId, attemptId, RpEventType.RUN_PAUSED, "ResearchScheduler", null,
+				events.log(runId, stepId, stepAttempt, RpEventType.RUN_PAUSED, "ResearchScheduler", null,
 						Map.of("reason", String.valueOf(e.getMessage())));
 				return;
 			}
 
-			boolean accepted = runService.commitStep(runId, stepIndex, attemptId, result.status(), result.summary(),
+			boolean accepted = runService.commitStep(runId, stepIndex, stepAttempt, result.status(), result.summary(),
 					leaseOwner);
 			if (accepted && result.status() == StepStatus.COMPLETED) {
-				events.log(runId, stepId, attemptId, RpEventType.EVIDENCE_ACCEPTED, "ResearchScheduler", null,
+				events.log(runId, stepId, stepAttempt, RpEventType.EVIDENCE_ACCEPTED, "ResearchScheduler", null,
 						Map.of("evidence", result.evidenceCount()));
 			}
 			else if (!accepted) {
@@ -287,26 +304,31 @@ public class ResearchScheduler {
 					runService.skipUnstartedStep(runId, stepIndex, "研究窗口截止，未执行", leaseOwner);
 					continue;
 				}
-				var claimed = runService.claimStepWithRequirements(runId, stepIndex, attemptId, leaseOwner, query);
+				UUID stepAttempt = attempts == 0 ? attemptId : UUID.randomUUID();
+				var claimed = runService.claimStepWithRequirements(runId, stepIndex, stepAttempt, leaseOwner, query);
 				if (claimed.isEmpty())
 					break;
-				events.log(runId, stepId, attemptId, RpEventType.STEP_STARTED, "ResearchScheduler", null,
+				events.log(runId, stepId, stepAttempt, RpEventType.STEP_STARTED, "ResearchScheduler", null,
 						Map.of("parallel", true));
 				Duration budget = deadline == null ? globalBudget : Duration.between(Instant.now(), deadline);
-				ExecutionContext ctx = new ExecutionContext(runId, topicId, stepId, attemptId, globalDeadline,
-						Instant.now().plus(budget), paperScope, allowWeb);
+				ExecutionContext ctx = new ExecutionContext(runId, topicId, stepId, stepAttempt, globalDeadline,
+						Instant.now().plus(budget), paperScope, allowWeb, leaseOwner,
+						stepCalls(runId, leaseOwner, stepIndex, stepAttempt));
 				batch.add(new ClaimedStep(stepIndex, stepId, claimed.get(), ctx));
 			}
 			if (batch.isEmpty()) {
-				if (runService.nextPendingStep(runId).isEmpty())
+				if (runService.nextPendingStep(runId).isEmpty()) {
 					finalize(runId, attemptId, globalDeadline, leaseOwner);
+					return;
+				}
 				continue;
 			}
 			Map<String, StepResult> workerResults = new ConcurrentHashMap<>();
 			List<BoundedWorkerContract> contracts = batch.stream().map(step -> {
 				Duration remaining = step.context().stepDeadline() == null ? Duration.ofSeconds(120)
 						: Duration.between(Instant.now(), step.context().stepDeadline());
-				return new BoundedWorkerContract("step:" + step.stepId(), step.query(), paperScope, 1,
+				return new BoundedWorkerContract("step:" + step.stepId(), step.query(), paperScope,
+						StepCallBudget.DEFAULT_LIMIT,
 						Duration.ofSeconds(Math.max(1, Math.min(600, remaining.toSeconds()))), false);
 			}).toList();
 			try (var workers = new BoundedWorkerOrchestrator(parallelism, workerCallBudget)) {
@@ -331,15 +353,22 @@ public class ResearchScheduler {
 					events.log(runId, null, attemptId, RpEventType.NODE_FAILED, "EvidencePacketReviewer", null,
 							Map.of("reasons", flag.reasons(), "parallel", true));
 				}
+				var validWorkers = workerResult.packets()
+					.stream()
+					.filter(packet -> !packet.failed())
+					.map(EvidencePacketMerger.EvidencePacket::workerId)
+					.collect(java.util.stream.Collectors.toSet());
 				for (int i = 0; i < batch.size(); i++) {
 					ClaimedStep step = batch.get(i);
 					StepResult result = workerResults.getOrDefault("step:" + step.stepId(),
 							StepResult.failed(step.index(), "Worker 未完成或被取消"));
-					boolean accepted = runService.commitStep(runId, step.index(), attemptId, result.status(),
-							result.summary(), leaseOwner);
+					if (result.status() == StepStatus.COMPLETED && !validWorkers.contains("step:" + step.stepId()))
+						result = StepResult.failed(step.index(), "Worker result expired or rejected");
+					boolean accepted = runService.commitStep(runId, step.index(), step.context().attemptId(),
+							result.status(), result.summary(), leaseOwner);
 					if (accepted && result.status() == StepStatus.COMPLETED)
-						events.log(runId, step.stepId(), attemptId, RpEventType.EVIDENCE_ACCEPTED, "ResearchScheduler",
-								null,
+						events.log(runId, step.stepId(), step.context().attemptId(), RpEventType.EVIDENCE_ACCEPTED,
+								"ResearchScheduler", null,
 								Map.of("evidence", result.evidenceCount(), "parallel", true, "worker_boundary", true));
 				}
 			}
@@ -354,6 +383,14 @@ public class ResearchScheduler {
 				return;
 			}
 		}
+	}
+
+	private StepCallBudget stepCalls(UUID runId, String owner, int step, UUID attempt) {
+		return new StepCallBudget(StepCallBudget.DEFAULT_LIMIT,
+				() -> !isPauseRequested(runId) && !isStopRequested(runId) && runService.ownsLease(runId, owner), () -> {
+					if (!runService.chargeResearchCall(runId, owner, step, attempt, runCallLimit))
+						throw new IllegalStateException("Research call budget exhausted or step no longer active");
+				});
 	}
 
 	private record ClaimedStep(int index, String stepId, String query, ExecutionContext context) {

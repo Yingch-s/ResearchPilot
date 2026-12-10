@@ -312,6 +312,8 @@ CREATE INDEX IF NOT EXISTS idx_rp_report_shares_run ON rp_report_shares(run_id);
 -- SUPPORTED/CONTRADICTED 不得作为最终已验证结论展示。
 ALTER TABLE rp_evidence ADD COLUMN IF NOT EXISTS quote_status TEXT;
 ALTER TABLE rp_evidence ADD COLUMN IF NOT EXISTS claim_status TEXT;
+UPDATE rp_evidence SET status = 'NEEDS_REVIEW'
+WHERE status = 'SUPPORTED' AND origin = 'EXTRACTED' AND claim_status IN ('INSUFFICIENT', 'NOT_EVALUATED');
 
 -- ===== V1 UX：资料范围快照（勾选仅影响下一次请求；Run 开始后冻结）=====
 ALTER TABLE rp_runs ADD COLUMN IF NOT EXISTS paper_scope JSONB;
@@ -425,3 +427,10 @@ UPDATE rp_topics SET owner_user_id = (SELECT id FROM rp_users WHERE username = '
 UPDATE rp_runs SET owner_user_id = (SELECT id FROM rp_users WHERE username = 'admin') WHERE owner_user_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_rp_runs_owner ON rp_runs (owner_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_rp_topics_owner ON rp_topics (owner_user_id);
+
+-- Preserve admission order across cancellation, requeue and service restarts.
+ALTER TABLE rp_runs ADD COLUMN IF NOT EXISTS queued_at TIMESTAMPTZ;
+UPDATE rp_runs SET queued_at = created_at WHERE status = 'QUEUED' AND queued_at IS NULL;
+CREATE INDEX IF NOT EXISTS rp_runs_waiting_order ON rp_runs (queued_at, created_at, id) WHERE status = 'QUEUED';
+
+ALTER TABLE rp_runs ADD COLUMN IF NOT EXISTS research_calls_used INTEGER NOT NULL DEFAULT 0;

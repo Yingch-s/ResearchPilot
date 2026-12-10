@@ -117,7 +117,7 @@ public class RpEvidenceService {
 	 * REJECTED。 task_id 同时写入 runId 字符串，兼容现有 matrix API。
 	 */
 	public void registerRunStepEvidence(String runId, String topicId, String attemptId, String stepId,
-			String fieldTitle, String researchText, List<KbCandidate> candidates) {
+			String fieldTitle, String researchText, List<KbCandidate> candidates, Runnable beforeCall) {
 		List<ClaimEvidenceBinder.Claim> claims = ClaimEvidenceBinder.split(researchText);
 		if (claims.isEmpty()) {
 			claims = List.of(new ClaimEvidenceBinder.Claim("clm_empty", 0, researchText, List.of()));
@@ -138,7 +138,7 @@ public class RpEvidenceService {
 						.filter(i -> i >= 0 && i < candidates.size())
 						.map(candidates::get)
 						.toList();
-			for (RpClaimVerifier.CandidateVerdict v : verifier.verify(claim.text(), scoped)) {
+			for (RpClaimVerifier.CandidateVerdict v : verifier.verify(claim.text(), scoped, beforeCall)) {
 				KbCandidate c = v.candidate();
 				String verification = verifier.verificationJson(v);
 				// V1 UX：异构来源 —— chunkId 以 "web|" 前缀标识网页证据（URL 溯源），论文证据为 PAPER
@@ -262,8 +262,8 @@ public class RpEvidenceService {
 				}
 				else {
 					cell.put("evidence", evs);
-					cell.put("status", evs.stream().anyMatch(e -> "SUPPORTED".equals(e.get("status"))) ? "SUPPORTED"
-							: "NEEDS_REVIEW");
+					cell.put("status", evs.stream().anyMatch(e -> "SUPPORTED".equals(e.get("claim_status")))
+							? "SUPPORTED" : "NEEDS_REVIEW");
 				}
 				cells.add(cell);
 			}
@@ -275,7 +275,7 @@ public class RpEvidenceService {
 		result.put("papers", paperIds.keySet());
 		result.put("cells", cells);
 		result.put("summaries", summaries);
-		result.put("note", "矩阵证据状态为确定性引用校验（n-gram 重叠）+ 机器登记，未经人工审阅");
+		result.put("note", "引用匹配与结论支持分别记录，结论支持状态来自语义判定。");
 		return result;
 	}
 

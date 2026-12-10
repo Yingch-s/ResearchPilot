@@ -54,16 +54,15 @@ public final class ContextCompactor {
 			.filter(s -> !selectedIds.contains(s.id()))
 			.sorted(Comparator.comparingInt(Segment::priority).reversed())
 			.toList();
-		int bytes = size(selected, budget);
+		String text = String.join("\n\n", selected.stream().map(Segment::text).toList());
 		for (Segment segment : optional) {
-			int next = bytes + size(segment, budget);
-			if (maxBytes >= 0 && next > maxBytes)
+			String next = text.isEmpty() ? segment.text() : text + "\n\n" + segment.text();
+			if (maxBytes >= 0 && budget.count(next) > maxBytes)
 				continue;
 			selected.add(segment);
 			selectedIds.add(segment.id());
-			bytes = next;
+			text = next;
 		}
-		String text = selected.stream().map(Segment::text).reduce((a, b) -> a + "\n\n" + b).orElse("");
 		Set<String> missing = new LinkedHashSet<>();
 		for (String anchor : anchors) {
 			if (anchor != null && !anchor.isBlank() && !text.contains(anchor))
@@ -71,14 +70,6 @@ public final class ContextCompactor {
 		}
 		return new Result(text, List.copyOf(selectedIds), Set.copyOf(missing), budget.count(text),
 				maxBytes < 0 || budget.count(text) <= maxBytes);
-	}
-
-	private static int size(List<Segment> segments, ContextTokenCounter counter) {
-		return counter.count(segments.stream().map(Segment::text).reduce((a, b) -> a + "\n\n" + b).orElse(""));
-	}
-
-	private static int size(Segment segment, ContextTokenCounter counter) {
-		return counter.count(segment.text()) + 2;
 	}
 
 }

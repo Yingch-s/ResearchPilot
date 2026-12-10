@@ -184,6 +184,23 @@ public class RpRunService {
 				lease.toSeconds(), runId, workerId) == 1;
 	}
 
+	/**
+	 * Reserve a logical outbound operation before dispatch; reservations survive process
+	 * loss.
+	 */
+	public boolean chargeResearchCall(UUID runId, String owner, int step, UUID attempt, int limit) {
+		return jdbc.update(
+				"""
+						UPDATE rp_runs SET research_calls_used = research_calls_used + 1
+						WHERE id = ? AND status = 'RESEARCHING' AND worker_id = ? AND lease_until > clock_timestamp()
+						  AND research_calls_used < ? AND NOT pause_requested AND budget_reason IS DISTINCT FROM 'stop_requested'
+						  AND (research_deadline IS NULL OR research_deadline > clock_timestamp())
+						  AND EXISTS (SELECT 1 FROM rp_run_steps WHERE run_id = rp_runs.id AND step_index = ?
+						        AND active_attempt_id = ? AND status = 'RUNNING')
+						""",
+				runId, owner, limit, step, attempt) == 1;
+	}
+
 	public boolean ownsLease(UUID runId, String workerId) {
 		return Boolean.TRUE.equals(jdbc.queryForObject(
 				"SELECT EXISTS (SELECT 1 FROM rp_runs WHERE id = ? AND worker_id = ? AND lease_until > now())",
@@ -243,10 +260,11 @@ public class RpRunService {
 			return false;
 		}
 		int rows = jdbc.update("""
-				UPDATE rp_runs SET status = ?, budget_reason = ?, updated_at = now()
+				UPDATE rp_runs SET status = ?, budget_reason = ?, updated_at = now(),
+					queued_at = CASE WHEN ? = 'QUEUED' THEN clock_timestamp() ELSE queued_at END
 				WHERE id = ? AND status = ?
 				  AND (?::text IS NULL OR (worker_id = ? AND lease_until > now()))
-				""", to.name(), reason, runId, from.name(), leaseOwner, leaseOwner);
+				""", to.name(), reason, to.name(), runId, from.name(), leaseOwner, leaseOwner);
 		if (rows == 0) {
 			logger.warn("状态转移竞争失败（状态已变更）: run={} {} -> {}", runId, from, to);
 			return false;
@@ -543,7 +561,7 @@ public class RpRunService {
 		com.alibaba.cloud.ai.example.deepresearch.researchpilot.obs.RpReportCache.evict(runId);
 		// I2：复活走准入 —— 落 QUEUED 由 sweeper 补位，不得直插 RESEARCHING 绕过并发限额
 		jdbc.update(
-				"UPDATE rp_runs SET status = 'QUEUED', budget_reason = 'requeued: manual retry', pause_requested = FALSE, updated_at = now() WHERE id = ?",
+				"UPDATE rp_runs SET status = 'QUEUED', queued_at = clock_timestamp(), budget_reason = 'requeued: manual retry', pause_requested = FALSE, updated_at = now() WHERE id = ?",
 				runId);
 		events.log(runId, stepOf(runId, stepIndex), null, RpEventType.RUN_RESUMED, "RpRunService", null,
 				Map.of("manual_retry", true, "step_index", stepIndex));

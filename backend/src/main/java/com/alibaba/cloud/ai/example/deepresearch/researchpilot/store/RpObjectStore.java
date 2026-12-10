@@ -54,7 +54,15 @@ public class RpObjectStore {
 		try {
 			Path path = resolve(key);
 			Files.createDirectories(path.getParent());
-			Files.write(path, data);
+			Path staging = Files.createTempFile(path.getParent(), ".upload-", ".tmp");
+			try {
+				Files.write(staging, data);
+				Files.move(staging, path, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+						java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+			finally {
+				Files.deleteIfExists(staging);
+			}
 		}
 		catch (IOException e) {
 			throw new UncheckedIOException(e);

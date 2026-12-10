@@ -60,73 +60,60 @@ public final class BoundedWorkerOrchestrator implements AutoCloseable {
 			accepted.add(contract);
 			reserved += contract.maxCalls();
 		}
-		List<Future<EvidencePacketMerger.EvidencePacket>> futures = accepted.stream()
-			.map(contract -> executor.submit(() -> worker.execute(contract)))
-			.toList();
-		long submittedAt = System.nanoTime();
-		List<EvidencePacketMerger.EvidencePacket> packets = new ArrayList<>();
-		for (int i = 0; i < futures.size(); i++) {
-			BoundedWorkerContract contract = accepted.get(i);
-			if (cancelled != null && cancelled.getAsBoolean()) {
-				for (Future<?> future : futures) {
-					future.cancel(true);
+		var completed = new java.util.concurrent.ExecutorCompletionService<EvidencePacketMerger.EvidencePacket>(
+				executor);
+		var pending = new java.util.HashMap<Future<EvidencePacketMerger.EvidencePacket>, Integer>();
+		var packets = new ArrayList<>(accepted.stream().map(BoundedWorkerOrchestrator::failed).toList());
+		long[] deadlines = new long[accepted.size()];
+		try {
+			for (int i = 0; i < accepted.size(); i++) {
+				var contract = accepted.get(i);
+				long deadline = System.nanoTime() + contract.timeout().toNanos();
+				deadlines[i] = deadline;
+				pending.put(completed.submit(() -> {
+					if (System.nanoTime() >= deadline || (cancelled != null && cancelled.getAsBoolean()))
+						return failed(contract);
+					var packet = worker.execute(contract);
+					return System.nanoTime() < deadline && validPacket(contract, packet) ? packet : failed(contract);
+				}), i);
+			}
+			while (!pending.isEmpty() && (cancelled == null || !cancelled.getAsBoolean())) {
+				long now = System.nanoTime();
+				long wait = TimeUnit.MILLISECONDS.toNanos(50);
+				var iterator = pending.entrySet().iterator();
+				while (iterator.hasNext()) {
+					var entry = iterator.next();
+					long remaining = deadlines[entry.getValue()] - now;
+					if (remaining <= 0 && entry.getKey().cancel(true)) {
+						iterator.remove();
+					}
+					else if (remaining > 0) {
+						wait = Math.min(wait, remaining);
+					}
 				}
-				for (int remaining = i; remaining < accepted.size(); remaining++) {
-					packets.add(failed(accepted.get(remaining)));
+				if (pending.isEmpty())
+					break;
+				var future = completed.poll(wait, TimeUnit.NANOSECONDS);
+				Integer index = pending.remove(future);
+				if (index != null) {
+					try {
+						packets.set(index, future.get());
+					}
+					catch (ExecutionException | java.util.concurrent.CancellationException ignored) {
+						// The result slot already records a failed worker.
+					}
 				}
-				break;
 			}
-			try {
-				EvidencePacketMerger.EvidencePacket packet = await(futures.get(i), contract, submittedAt, cancelled);
-				packets.add(validPacket(contract, packet) ? packet : failed(contract));
-			}
-			catch (InterruptedException exception) {
-				Thread.currentThread().interrupt();
-				futures.forEach(future -> future.cancel(true));
-				for (int remaining = i; remaining < accepted.size(); remaining++) {
-					packets.add(failed(accepted.get(remaining)));
-				}
-				break;
-			}
-			catch (java.util.concurrent.CancellationException exception) {
-				futures.forEach(future -> future.cancel(true));
-				for (int remaining = i; remaining < accepted.size(); remaining++) {
-					packets.add(failed(accepted.get(remaining)));
-				}
-				break;
-			}
-			catch (ExecutionException | java.util.concurrent.TimeoutException exception) {
-				futures.get(i).cancel(true);
-				packets.add(failed(contract));
-			}
+		}
+		catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+		}
+		finally {
+			pending.keySet().forEach(future -> future.cancel(true));
 		}
 		var merged = EvidencePacketMerger.merge(packets);
 		return new Result(List.copyOf(packets), List.copyOf(rejected), reserved, merged,
 				EvidencePacketReviewer.review(merged));
-	}
-
-	private EvidencePacketMerger.EvidencePacket await(Future<EvidencePacketMerger.EvidencePacket> future,
-			BoundedWorkerContract contract, long submittedAt, BooleanSupplier cancelled)
-			throws InterruptedException, ExecutionException, java.util.concurrent.TimeoutException {
-		long deadline = submittedAt + contract.timeout().toNanos();
-		while (true) {
-			if (cancelled != null && cancelled.getAsBoolean()) {
-				throw new java.util.concurrent.CancellationException("Worker execution cancelled");
-			}
-			long remaining = deadline - System.nanoTime();
-			if (future.isDone()) {
-				return future.get();
-			}
-			if (remaining <= 0) {
-				throw new java.util.concurrent.TimeoutException("Worker budget expired");
-			}
-			try {
-				return future.get(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50)), TimeUnit.NANOSECONDS);
-			}
-			catch (java.util.concurrent.TimeoutException ignored) {
-				// Poll cancellation without extending the shared batch deadline.
-			}
-		}
 	}
 
 	private boolean validPacket(BoundedWorkerContract contract, EvidencePacketMerger.EvidencePacket packet) {

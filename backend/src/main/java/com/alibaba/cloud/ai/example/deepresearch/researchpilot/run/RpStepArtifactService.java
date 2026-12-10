@@ -28,8 +28,11 @@ public class RpStepArtifactService {
 		this.mapper = mapper;
 	}
 
-	public void saveRetrieval(UUID runId, int stepIndex, UUID attemptId, UUID topicId, List<String> scope, String query,
-			List<RpRetrievalService.Candidate> candidates) {
+	@org.springframework.transaction.annotation.Transactional
+	public void saveRetrieval(UUID runId, int stepIndex, UUID attemptId, String leaseOwner, UUID topicId,
+			List<String> scope, String query, List<RpRetrievalService.Candidate> candidates) {
+		if (!lockAttempt(runId, stepIndex, attemptId, leaseOwner))
+			return;
 		try {
 			String fingerprint = fingerprint(query);
 			String payload = mapper.writeValueAsString(Map.of("query", query, "candidates", candidates));
@@ -83,7 +86,11 @@ public class RpStepArtifactService {
 		}
 	}
 
-	public void saveSummary(UUID runId, int stepIndex, UUID attemptId, String query, String summary) {
+	@org.springframework.transaction.annotation.Transactional
+	public void saveSummary(UUID runId, int stepIndex, UUID attemptId, String leaseOwner, String query,
+			String summary) {
+		if (!lockAttempt(runId, stepIndex, attemptId, leaseOwner))
+			return;
 		try {
 			String payload = mapper
 				.writeValueAsString(Map.of("query", query, "summary", summary == null ? "" : summary));
@@ -104,6 +111,17 @@ public class RpStepArtifactService {
 				SELECT kind, query_fingerprint, attempt_id::text AS attempt_id, created_at
 				FROM rp_run_step_artifacts WHERE run_id = ? AND step_index = ? ORDER BY created_at DESC
 				""", runId, stepIndex);
+	}
+
+	private boolean lockAttempt(UUID runId, int stepIndex, UUID attemptId, String owner) {
+		// Match the scheduler's lock order: run first, then step.
+		return !jdbc.queryForList("""
+				SELECT id FROM rp_runs WHERE id = ? AND status = 'RESEARCHING'
+				AND worker_id = ? AND lease_until > clock_timestamp() FOR UPDATE
+				""", runId, owner).isEmpty() && !jdbc.queryForList("""
+				SELECT step_index FROM rp_run_steps WHERE run_id = ? AND step_index = ?
+				AND active_attempt_id = ? AND status = 'RUNNING' FOR UPDATE
+				""", runId, stepIndex, attemptId).isEmpty();
 	}
 
 	private String fingerprint(String query) {

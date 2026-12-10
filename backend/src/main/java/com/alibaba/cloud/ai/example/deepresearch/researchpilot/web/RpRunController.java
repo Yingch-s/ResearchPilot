@@ -613,12 +613,13 @@ public class RpRunController {
 	@GetMapping("/{runId}/events")
 	public Object events(@PathVariable UUID runId,
 			@org.springframework.web.bind.annotation.RequestParam(defaultValue = "50") int limit,
-			@org.springframework.web.bind.annotation.RequestParam(defaultValue = "0") long after) {
+			@org.springframework.web.bind.annotation.RequestParam(defaultValue = "-1") long after) {
 		ResponseEntity<Map<String, Object>> denied = foreignRun(runId);
 		if (denied != null) {
 			return denied;
 		}
-		return after > 0 ? eventLogger.after(runId, after, limit) : eventLogger.tail(runId, limit);
+		int pageSize = Math.min(1000, Math.max(1, limit));
+		return after >= 0 ? eventLogger.after(runId, after, pageSize) : eventLogger.tail(runId, pageSize);
 	}
 
 	@GetMapping("/{runId}/report")

@@ -47,6 +47,10 @@ public class RpEventLogger {
 
 	private static final Logger logger = LoggerFactory.getLogger(RpEventLogger.class);
 
+	private static final Object[] WRITE_LOCKS = java.util.stream.IntStream.range(0, 64)
+		.mapToObj(i -> new Object())
+		.toArray();
+
 	private final Path eventDir;
 
 	private final ObjectMapper mapper = new ObjectMapper();
@@ -58,45 +62,96 @@ public class RpEventLogger {
 	/**
 	 * 记录一条执行事件。runId 为 null 时忽略（无法归属的事件不落盘）。
 	 */
-	public synchronized void log(UUID runId, String stepId, UUID attemptId, RpEventType eventType, String node,
-			Instant runStartedAt, Map<String, Object> detail) {
+	public void log(UUID runId, String stepId, UUID attemptId, RpEventType eventType, String node, Instant runStartedAt,
+			Map<String, Object> detail) {
 		if (runId == null) {
 			return;
 		}
 		try {
 			Files.createDirectories(eventDir);
 			Path file = eventDir.resolve(runId + ".jsonl");
-			try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ,
-					StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
-				long sequence = countLines(channel) + 1L;
-				Map<String, Object> event = new LinkedHashMap<>();
-				event.put("sequence", sequence);
-				event.put("event_id", runId + ":" + sequence);
-				event.put("run_id", runId.toString());
-				if (stepId != null) {
-					event.put("step_id", stepId);
+			synchronized (WRITE_LOCKS[Math.floorMod(runId.hashCode(), WRITE_LOCKS.length)]) {
+				try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.READ,
+						StandardOpenOption.WRITE); FileLock ignored = channel.lock()) {
+					long sequence = lastSequence(channel) + 1L;
+					Map<String, Object> event = new LinkedHashMap<>();
+					event.put("sequence", sequence);
+					event.put("event_id", runId + ":" + sequence);
+					event.put("run_id", runId.toString());
+					if (stepId != null) {
+						event.put("step_id", stepId);
+					}
+					if (attemptId != null) {
+						event.put("attempt_id", attemptId.toString());
+					}
+					event.put("event_type", eventType.name());
+					if (node != null) {
+						event.put("node", node);
+					}
+					event.put("timestamp", Instant.now().toString());
+					if (runStartedAt != null) {
+						event.put("elapsed_ms", Duration.between(runStartedAt, Instant.now()).toMillis());
+					}
+					if (detail != null && !detail.isEmpty()) {
+						event.put("detail", detail);
+					}
+					channel.position(channel.size());
+					var buffer = StandardCharsets.UTF_8.encode(mapper.writeValueAsString(event) + "\n");
+					while (buffer.hasRemaining())
+						channel.write(buffer);
 				}
-				if (attemptId != null) {
-					event.put("attempt_id", attemptId.toString());
-				}
-				event.put("event_type", eventType.name());
-				if (node != null) {
-					event.put("node", node);
-				}
-				event.put("timestamp", Instant.now().toString());
-				if (runStartedAt != null) {
-					event.put("elapsed_ms", Duration.between(runStartedAt, Instant.now()).toMillis());
-				}
-				if (detail != null && !detail.isEmpty()) {
-					event.put("detail", detail);
-				}
-				channel.position(channel.size());
-				channel.write(StandardCharsets.UTF_8.encode(mapper.writeValueAsString(event) + "\n"));
 			}
 		}
 		catch (IOException e) {
 			logger.warn("执行事件写入失败（观测数据降级，不影响执行）: {}", e.getMessage());
 		}
+	}
+
+	/**
+	 * Only complete newline-terminated records are committed. Read backwards in blocks.
+	 */
+	private long lastSequence(FileChannel channel) throws IOException {
+		long end = channel.size();
+		var buffer = java.nio.ByteBuffer.allocate(4096);
+		long recordEnd = -1;
+		long recordStart = 0;
+		for (long cursor = end; cursor > 0;) {
+			int size = (int) Math.min(cursor, buffer.capacity());
+			cursor -= size;
+			buffer.clear().limit(size);
+			channel.position(cursor);
+			while (buffer.hasRemaining() && channel.read(buffer) >= 0) {
+				// Fill the block even when a read returns fewer bytes.
+			}
+			for (int i = buffer.position() - 1; i >= 0; i--) {
+				if (buffer.get(i) != '\n')
+					continue;
+				if (recordEnd < 0)
+					recordEnd = cursor + i;
+				else {
+					recordStart = cursor + i + 1;
+					cursor = 0;
+					break;
+				}
+			}
+		}
+		channel.truncate(recordEnd + 1);
+		if (recordEnd < 0)
+			return 0;
+		var record = java.nio.ByteBuffer.allocate(Math.toIntExact(recordEnd - recordStart));
+		channel.position(recordStart);
+		while (record.hasRemaining() && channel.read(record) >= 0) {
+			// Read the last complete event.
+		}
+		try {
+			var sequence = mapper.readTree(record.array()).path("sequence");
+			if (sequence.isIntegralNumber())
+				return sequence.longValue();
+		}
+		catch (IOException ignored) {
+			// Older files may contain unnumbered or malformed complete records.
+		}
+		return countLines(channel);
 	}
 
 	private long countLines(FileChannel channel) throws IOException {
@@ -120,9 +175,10 @@ public class RpEventLogger {
 		if (!Files.exists(file)) {
 			return List.of();
 		}
-		try {
+		try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
 			List<Map<String, Object>> out = new java.util.ArrayList<>();
-			for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+			String line;
+			while (out.size() < limit && (line = reader.readLine()) != null) {
 				try {
 					Map<String, Object> event = mapper.readValue(line, Map.class);
 					if (event.get("sequence") instanceof Number n && n.longValue() > afterSequence)
@@ -132,8 +188,6 @@ public class RpEventLogger {
 					// Skip a partial line left by an interrupted append.
 				}
 			}
-			if (out.size() > Math.max(1, limit))
-				return out.subList(out.size() - Math.max(1, limit), out.size());
 			return out;
 		}
 		catch (IOException e) {
@@ -149,18 +203,23 @@ public class RpEventLogger {
 		if (!Files.exists(file)) {
 			return List.of();
 		}
-		try {
-			List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-			List<String> tail = lines.subList(Math.max(0, lines.size() - limit), lines.size());
-			java.util.Collections.reverse(tail);
+		if (limit <= 0)
+			return List.of();
+		try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+			var last = new java.util.ArrayDeque<String>();
+			String line;
+			while ((line = reader.readLine()) != null) {
+				if (last.size() == limit)
+					last.removeLast();
+				last.addFirst(line);
+			}
 			List<Map<String, Object>> out = new java.util.ArrayList<>();
-			var mapper2 = new ObjectMapper();
-			for (String line : tail) {
+			for (String event : last) {
 				try {
-					out.add(mapper2.readValue(line, Map.class));
+					out.add(mapper.readValue(event, Map.class));
 				}
 				catch (IOException ignored) {
-					// 跳过损坏行（观测数据不中断业务）
+					// A damaged event should not block the rest of the page.
 				}
 			}
 			return out;

@@ -29,7 +29,7 @@ import java.util.UUID;
  *
  * <p>
  * 准入决策用 PG 会话级行锁（pg_advisory_xact_lock，事务内生效）串行化： 「数槽位 → 条件转移」两步不存在并发窗口，多实例部署也安全。 队列即
- * rp_runs 的 QUEUED 行，重启不丢顺序（FIFO 按 created_at）。
+ * rp_runs 的 QUEUED 行，重启不丢顺序（FIFO 按 queued_at）。
  *
  * <p>
  * {@code activeLimit <= 0} 时不启用准入（直接 STARTED），保持旧「直接执行」语义，可一键关闭。
@@ -96,18 +96,20 @@ public class RpAdmissionService {
 		}
 		jdbc.execute(ADMISSION_LOCK);
 		RunStatus from = requireStatus(runId);
-		int active = count(ACTIVE_SQL);
-		if (active < activeLimit && from != RunStatus.QUEUED) {
-			transitionOrThrow(runId, from, RunStatus.RESEARCHING, "admitted " + active + "/" + activeLimit);
-			return AdmitDecision.STARTED;
-		}
 		if (from == RunStatus.QUEUED) {
 			return AdmitDecision.QUEUED; // 已在队列，维持原状
 		}
 		if (from == RunStatus.RESEARCHING) {
 			return AdmitDecision.STARTED; // 幂等：已在执行
 		}
+		if (!from.canTransitionTo(RunStatus.QUEUED))
+			throw new IllegalStateException("Run is not eligible for admission: " + from);
 		int queued = countQueued();
+		int active = count(ACTIVE_SQL);
+		if (active < activeLimit && queued == 0) {
+			transitionOrThrow(runId, from, RunStatus.RESEARCHING, "admitted " + active + "/" + activeLimit);
+			return AdmitDecision.STARTED;
+		}
 		if (queued >= queueLimit) {
 			throw new RpAdmissionQueueFullException(new AdmissionStats(active, queued, activeLimit, queueLimit));
 		}
@@ -132,7 +134,7 @@ public class RpAdmissionService {
 			return List.of();
 		}
 		List<UUID> candidates = jdbc.queryForList(
-				"SELECT id FROM rp_runs WHERE status = 'QUEUED' ORDER BY created_at LIMIT ?", UUID.class,
+				"SELECT id FROM rp_runs WHERE status = 'QUEUED' ORDER BY queued_at, created_at, id LIMIT ?", UUID.class,
 				Math.min(max, slots));
 		List<UUID> started = new java.util.ArrayList<>();
 		for (UUID id : candidates) {
@@ -157,9 +159,10 @@ public class RpAdmissionService {
 		// 不复用 RpRunService.transition：它会经 toStatusEvent 记 RUN_STARTED 事件，
 		// 与准入路径的事件语义（RUN_QUEUED/RUN_PROMOTED）重叠，保持事件单一来源。
 		int updated = jdbc.update("""
-				UPDATE rp_runs SET status = ?, budget_reason = ?, updated_at = now()
+				UPDATE rp_runs SET status = ?, budget_reason = ?, updated_at = now(),
+					queued_at = CASE WHEN ? = 'QUEUED' THEN clock_timestamp() ELSE queued_at END
 				WHERE id = ? AND status = ?
-				""", to.name(), reason, runId, from.name());
+				""", to.name(), reason, to.name(), runId, from.name());
 		if (updated != 1) {
 			throw new IllegalStateException("状态转移被拒: " + runId + " " + from + " -> " + to);
 		}

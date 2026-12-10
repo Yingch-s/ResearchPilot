@@ -27,7 +27,14 @@ import java.util.UUID;
  * 机制。
  */
 public record ExecutionContext(UUID runId, UUID topicId, String stepId, UUID attemptId, Instant globalDeadline,
-		Instant stepDeadline, java.util.List<String> paperIds, boolean allowWeb) {
+		Instant stepDeadline, java.util.List<String> paperIds, boolean allowWeb, String leaseOwner,
+		StepCallBudget calls) {
+
+	public ExecutionContext(UUID runId, UUID topicId, String stepId, UUID attemptId, Instant globalDeadline,
+			Instant stepDeadline, java.util.List<String> paperIds, boolean allowWeb) {
+		this(runId, topicId, stepId, attemptId, globalDeadline, stepDeadline, paperIds, allowWeb, null,
+				new StepCallBudget(StepCallBudget.DEFAULT_LIMIT, () -> true));
+	}
 
 	public ExecutionContext(UUID runId, UUID topicId, String stepId, UUID attemptId, Instant globalDeadline,
 			Instant stepDeadline, java.util.List<String> paperIds) {

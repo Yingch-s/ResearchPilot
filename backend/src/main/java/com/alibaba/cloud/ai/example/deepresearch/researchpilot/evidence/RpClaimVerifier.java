@@ -197,6 +197,12 @@ public class RpClaimVerifier {
 	 * @return 与 candidates 等长的判级列表
 	 */
 	public List<CandidateVerdict> verify(String researchText, List<RpEvidenceService.KbCandidate> candidates) {
+		return verify(researchText, candidates, () -> {
+		});
+	}
+
+	List<CandidateVerdict> verify(String researchText, List<RpEvidenceService.KbCandidate> candidates,
+			Runnable beforeCall) {
 		// Layer 1：全部候选
 		List<Layer1Result> l1 = new ArrayList<>();
 		for (var c : candidates) {
@@ -214,6 +220,7 @@ public class RpClaimVerifier {
 				toEmbed.add(candidates.get(i).text());
 			}
 			if (!pending.isEmpty()) {
+				beforeCall.run();
 				vecs = sidecar.embed(toEmbed);
 			}
 		}
@@ -235,14 +242,13 @@ public class RpClaimVerifier {
 		}
 
 		List<Layer2Result> nliResults = runNli(researchText,
-				nliTargets.stream().map(i -> candidates.get(i).text()).toList());
+				nliTargets.stream().map(i -> candidates.get(i).text()).toList(), beforeCall);
 
 		// 合成判级（nliResults 与 nliTargets 按位置一一对应）
 		List<CandidateVerdict> out = new ArrayList<>();
 		for (int i = 0; i < candidates.size(); i++) {
 			Layer1Result l1r = l1.get(i);
-			QuoteStatus qs = l1r.supported()
-					? (l1r.sentenceContained() ? QuoteStatus.QUOTE_SUPPORTED : QuoteStatus.QUOTE_SUPPORTED)
+			QuoteStatus qs = l1r.supported() ? QuoteStatus.QUOTE_SUPPORTED
 					: (l1r.hitSamples().isEmpty() ? QuoteStatus.QUOTE_NOT_FOUND : QuoteStatus.QUOTE_WEAK);
 			ClaimSupportStatus cs;
 			Layer2Result l2 = null;
@@ -252,19 +258,20 @@ public class RpClaimVerifier {
 				cs = switch (l2.verdict()) {
 					case SUPPORTED -> ClaimSupportStatus.SUPPORTED;
 					case CONTRADICTED -> ClaimSupportStatus.CONTRADICTED;
-					default -> ClaimSupportStatus.INSUFFICIENT;
+					case ERROR -> ClaimSupportStatus.NOT_EVALUATED;
+					case INSUFFICIENT -> ClaimSupportStatus.INSUFFICIENT;
 				};
 			}
 			else {
 				cs = ClaimSupportStatus.NOT_EVALUATED;
-				l2 = new Layer2Result(rel[i], NliVerdict.INSUFFICIENT,
+				l2 = new Layer2Result(rel[i], NliVerdict.ERROR,
 						rel[i] > 0 ? "相关性低于阈值 " + RELATEDNESS_THRESHOLD : "未进入语义判定");
 			}
 			// 兼容矩阵 API 的合并判级（旧 status 列）
 			String legacy = switch (cs) {
 				case SUPPORTED -> "SUPPORTED";
 				case CONTRADICTED -> "CONTRADICTED";
-				default -> qs == QuoteStatus.QUOTE_SUPPORTED ? "SUPPORTED" : "NEEDS_REVIEW";
+				default -> "NEEDS_REVIEW";
 			};
 			String method = "L1_" + qs.name() + "|L2_" + cs.name();
 			out.add(new CandidateVerdict(candidates.get(i), l1r, l2, qs, cs, legacy, method));
@@ -285,7 +292,7 @@ public class RpClaimVerifier {
 	/**
 	 * 批量 NLI：一次 LLM 调用判定全部候选。任何异常返回空列表（调用方降级为 NEEDS_REVIEW）。
 	 */
-	private List<Layer2Result> runNli(String claim, List<String> excerpts) {
+	private List<Layer2Result> runNli(String claim, List<String> excerpts, Runnable beforeCall) {
 		if (excerpts.isEmpty()) {
 			return List.of();
 		}
@@ -314,8 +321,10 @@ public class RpClaimVerifier {
 				+ claim + "\n\nExcerpts:\n" + sb;
 		try {
 			// P0-B：429/503 先退避重试（3 次，2s 基数），重试耗尽才走下方降级路径
-			String raw = com.alibaba.cloud.ai.example.deepresearch.researchpilot.llm.LlmBackoff
-				.call(() -> nliClient().prompt().user(prompt).call().content(), 3, 2000);
+			String raw = com.alibaba.cloud.ai.example.deepresearch.researchpilot.llm.LlmBackoff.call(() -> {
+				beforeCall.run();
+				return nliClient().prompt().user(prompt).call().content();
+			}, 3, 2000);
 			if (raw == null) {
 				return List.of();
 			}
@@ -323,25 +332,39 @@ public class RpClaimVerifier {
 			if (json.startsWith("```")) {
 				json = json.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("```\\s*$", "").trim();
 			}
-			ArrayNode arr = (ArrayNode) mapper.readTree(json);
-			List<Layer2Result> results = new ArrayList<>();
-			for (int i = 0; i < arr.size(); i++) {
-				ObjectNode item = (ObjectNode) arr.get(i);
-				NliVerdict v;
-				try {
-					v = NliVerdict.valueOf(item.path("verdict").asText("INSUFFICIENT").toUpperCase(Locale.ROOT));
-				}
-				catch (IllegalArgumentException e) {
-					v = NliVerdict.INSUFFICIENT;
-				}
-				results.add(new Layer2Result(-1, v, item.path("reason").asText("")));
-			}
-			return results;
+			return parseVerdicts((ArrayNode) mapper.readTree(json), excerpts.size());
 		}
 		catch (Exception e) {
 			logger.warn("NLI 批量判定失败（降级 NEEDS_REVIEW）: {}", e.getMessage());
 			return List.of();
 		}
+	}
+
+	static List<Layer2Result> parseVerdicts(ArrayNode items, int count) {
+		Layer2Result unknown = new Layer2Result(-1, NliVerdict.ERROR, "Missing or invalid verdict");
+		List<Layer2Result> results = new ArrayList<>(java.util.Collections.nCopies(count, unknown));
+		boolean[] seen = new boolean[count];
+		for (var item : items) {
+			var key = item.path("id");
+			if (!key.isIntegralNumber() || !key.canConvertToInt())
+				continue;
+			int id = key.intValue();
+			if (id < 0 || id >= count)
+				continue;
+			if (seen[id]) {
+				results.set(id, unknown);
+				continue;
+			}
+			seen[id] = true;
+			try {
+				NliVerdict verdict = NliVerdict.valueOf(item.path("verdict").asText("").toUpperCase(Locale.ROOT));
+				results.set(id, new Layer2Result(-1, verdict, item.path("reason").asText("")));
+			}
+			catch (IllegalArgumentException ignored) {
+				// An unsupported verdict leaves this candidate unassessed.
+			}
+		}
+		return results;
 	}
 
 	/**

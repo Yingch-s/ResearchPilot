@@ -116,7 +116,7 @@ export const api = {
   createReportShare: (runId) => req('POST', `/api/rp/research/${runId}/share`),
   revokeReportShare: (runId, shareId) => req('DELETE', `/api/rp/research/${runId}/share/${shareId}`),
   sharedReport: (token) => req('GET', `/api/rp/research/shared/${encodeURIComponent(token)}`),
-  events: (runId, limit = 60, after = 0) => req('GET', `/api/rp/research/${runId}/events?limit=${limit}&after=${after}`),
+  events: (runId, limit = 60, after = -1) => req('GET', `/api/rp/research/${runId}/events?limit=${limit}&after=${after}`),
 
   // ---- 快速提问（UX-1）----
   ask: (topicId, question, paperIds, allowGeneral = false, sessionId, signal, allowWeb = false, messageId, parentSessionId, branchMessageId) =>
